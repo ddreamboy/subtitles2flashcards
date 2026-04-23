@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Text-To-Cards</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&family=Playfair+Display:wght@700;900&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #080808; min-height: 100vh; font-family: 'Lora', Georgia, serif; color: #DDDAD4; }
+#dot-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+#root { position: relative; z-index: 1; }
+input, button { font-family: 'Lora', Georgia, serif; }
+::-webkit-scrollbar { width: 5px; }
+::-webkit-scrollbar-track { background: #080808; }
+::-webkit-scrollbar-thumb { background: #222222; border-radius: 3px; }
+.bento-grid { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 130px; gap: 10px; }
+.bento-grid .card-wide { grid-column: span 2; }
+.bento-grid .card-tall { grid-row: span 2; }
+.bento-grid .card-big  { grid-column: span 2; grid-row: span 2; }
+.bento-grid .card-norm { grid-column: span 1; }
+@media (max-width: 900px) { .bento-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 600px) {
+  .bento-grid { grid-template-columns: repeat(2, 1fr); grid-auto-rows: 110px; }
+  .bento-grid .card-big { grid-column: span 2; grid-row: span 1; }
+}
+</style>
+</head>
+<body>
+<canvas id="dot-canvas"></canvas>
+<div id="root"></div>
+
+<script>
+(function() {
+  const canvas = document.getElementById('dot-canvas');
+  const ctx = canvas.getContext('2d');
+  const SPACING = 22;
+  let W, H, cols, rows, t = 0;
+  function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+    cols = Math.ceil(W / SPACING) + 1;
+    rows = Math.ceil(H / SPACING) + 1;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    t += 0.003;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const wave1 = Math.sin(c * 0.22 + r * 0.08 + t);
+        const wave2 = Math.cos(c * 0.07 - r * 0.18 + t * 0.6);
+        const brightness = 0.055 + ((wave1 + wave2) * 0.5) * 0.03;
+        ctx.beginPath();
+        ctx.arc(c * SPACING, r * SPACING, 0.85, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,255,255,${Math.max(0, brightness)})`;
+        ctx.fill();
+      }
+    }
+    requestAnimationFrame(draw);
+  }
+  draw();
+})();
+</script>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useMemo } = React;
+
+const API_BASE = '';
+
+const apiFetch = async (path, opts = {}) => {
+  const r = await fetch(API_BASE + path, opts);
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(e.detail || r.statusText);
+  }
+  return r.status === 204 ? null : r.json();
+};
+
+const api = {
+  listFilms: () => apiFetch('/films/'),
+  getFilmWords: (id) => apiFetch(`/films/${id}/words`),
+};
+
+// ── Shared ─────────────────────────────────────────────
+
+function Spinner() {
+  return <span style={{ display:'inline-block', width:14, height:14, border:'2px solid #222', borderTopColor:'#4A9590', borderRadius:'50%', animation:'spin 0.7s linear infinite', verticalAlign:'middle' }}/>;
+}
+if (!document.getElementById('spin-style')) {
+  const s = document.createElement('style');
+  s.id = 'spin-style';
+  s.textContent = '@keyframes spin { to { transform: rotate(360deg); } }';
+  document.head.appendChild(s);
+}
+
+function GhostBtn({ children, onClick, primary, small, disabled }) {
+  const [hov, setHov] = useState(false);
+  return (
+    <button onClick={onClick} disabled={disabled}
+      onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}
+      style={{
+        background: primary ? (hov ? '#202020' : '#181818') : (hov ? 'rgba(255,255,255,0.03)' : 'transparent'),
+        color: primary ? '#C4C0B8' : '#383838',
+        border: `1.5px solid ${primary ? '#2E2E2E' : '#1E1E1E'}`,
+        borderRadius: 6, padding: small ? '6px 14px' : '9px 24px',
+        fontSize: small ? 12 : 14, cursor: disabled ? 'default' : 'pointer',
+        transition: 'all 0.15s', opacity: disabled ? 0.35 : 1,
+      }}>{children}</button>
+  );
+}
+
+// ── FlashCard ──────────────────────────────────────────
+const CARD_TINTS = ['rgba(196,133,74,0.04)','rgba(74,149,144,0.04)','rgba(255,255,255,0.02)','rgba(255,255,255,0.015)'];
+
+function FlashCard({ word, idx, sizeClass, cardId, dimmed }) {
+  const [revealed, setRevealed] = useState(false);
+  const [hov, setHov] = useState(false);
+  const isBig = sizeClass === 'card-big', isTall = sizeClass === 'card-tall', isWide = sizeClass === 'card-wide';
+  const tint = CARD_TINTS[idx % CARD_TINTS.length];
+  return (
+    <div id={cardId} className={sizeClass}
+      onClick={() => !dimmed && setRevealed(r => !r)}
+      onMouseEnter={() => !dimmed && setHov(true)}
+      onMouseLeave={() => setHov(false)}
+      style={{
+        background: hov ? '#131313' : '#0F0F0F',
+        border: `1px solid ${revealed ? '#303030' : hov ? '#222222' : '#181818'}`,
+        borderRadius: 8,
+        padding: isBig ? '28px 28px 24px' : isWide ? '20px 24px 16px' : '18px 18px 14px',
+        cursor: dimmed ? 'default' : 'pointer', position: 'relative', overflow: 'hidden', userSelect: 'none',
+        boxShadow: hov ? '0 8px 32px rgba(0,0,0,0.6)' : '0 2px 8px rgba(0,0,0,0.3)',
+        opacity: dimmed ? 0.07 : 1, filter: dimmed ? 'blur(3px)' : 'none',
+        transition: 'transform 0.18s, box-shadow 0.18s, border-color 0.2s, background 0.2s, opacity 0.45s ease, filter 0.45s ease',
+        pointerEvents: dimmed ? 'none' : 'auto',
+      }}>
+      <div style={{ position:'absolute', inset:0, background: revealed ? tint : 'transparent', transition:'background 0.3s', pointerEvents:'none' }}/>
+      <div style={{ position:'absolute', top:0, left:0, right:0, height: revealed ? 2 : 1,
+        background: revealed ? 'linear-gradient(90deg,#C4854A,#4A9590)' : '#1C1C1C', transition:'height 0.3s, background 0.3s' }}/>
+      <div style={{ position:'absolute', bottom:-10, right:8,
+        fontSize: isBig?90:isTall?70:isWide?54:42,
+        fontFamily:'Playfair Display, serif', fontWeight:900, color:'rgba(255,255,255,0.025)',
+        lineHeight:1, userSelect:'none', pointerEvents:'none' }}>{word.en[0].toUpperCase()}</div>
+      <span style={{ position:'absolute', top:10, right:13, fontSize:10, color:'#1E1E1E', fontStyle:'italic' }}>
+        {String(idx+1).padStart(3,'0')}
+      </span>
+      <div style={{ fontSize: isBig?26:isWide?20:16, fontWeight:600, fontFamily:'Playfair Display, serif',
+        color:'#DDDAD4', lineHeight:1.25, marginBottom: isBig?16:10, marginTop: isBig?4:0, position:'relative' }}>
+        {word.en}
+      </div>
+      <div style={{ fontSize: isBig?15:13, fontStyle:'italic', color:'#C4854A',
+        filter: revealed ? 'none' : 'blur(8px)', transition:'filter 0.32s ease',
+        minHeight:18, userSelect: revealed?'text':'none', position:'relative', lineHeight:1.5 }}>
+        {word.ru}
+      </div>
+      {!revealed && <div style={{ marginTop:6, fontSize:10, color:'#1E1E1E', letterSpacing:'0.06em', textTransform:'uppercase', position:'relative' }}>нажми</div>}
+    </div>
+  );
+}
+
+// ── QuizCard ───────────────────────────────────────────
+function QuizCard({ word, allWords, current, total, onNext, onPrev, autoSkip, onToggleAutoSkip }) {
+  const [chosen, setChosen] = useState(null);
+  const [progress, setProgress] = useState(1);
+  const options = useMemo(() => {
+    const wrong = allWords.filter(w => w.en !== word.en).sort(() => Math.random() - 0.5).slice(0, 3).map(w => w.ru);
+    return [word.ru, ...wrong].sort(() => Math.random() - 0.5);
+  }, [word]);
+  useEffect(() => { setChosen(null); setProgress(1); }, [word]);
+  const answered = chosen !== null, correct = word.ru, isCorrect = answered && chosen === correct;
+  useEffect(() => {
+    if (!answered || !autoSkip) { setProgress(1); return; }
+    const delay = isCorrect ? 1000 : 3000, start = performance.now();
+    let rafId;
+    const tick = now => {
+      const rem = 1 - (now - start) / delay;
+      if (rem <= 0) { setProgress(0); onNext(); }
+      else { setProgress(rem); rafId = requestAnimationFrame(tick); }
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [answered, autoSkip, word]);
+  useEffect(() => {
+    const h = e => {
+      if (e.key === 'ArrowLeft' && current > 0) { onPrev(); return; }
+      if (e.key === 'ArrowRight' || (e.key === ' ' && answered)) { e.preventDefault(); onNext(); return; }
+      const n = parseInt(e.key);
+      if (n >= 1 && n <= options.length && !answered) setChosen(options[n-1]);
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [answered, current, options, onNext, onPrev]);
+  const optStyle = opt => {
+    let bg = '#111111', border = '#1E1E1E', color = '#DDDAD4';
+    if (answered) {
+      if (opt === correct)     { bg = 'rgba(74,149,144,0.1)';  border = '#4A9590'; color = '#4A9590'; }
+      else if (opt === chosen) { bg = 'rgba(196,133,74,0.1)'; border = '#C4854A'; color = '#A06030'; }
+      else                     { color = '#2A2A2A'; border = '#161616'; }
+    }
+    return { background:bg, border:`1.5px solid ${border}`, borderRadius:8, padding:'14px 20px',
+      textAlign:'left', cursor: answered?'default':'pointer', fontSize:15, fontStyle:'italic',
+      color, fontFamily:'Lora, serif', transition:'all 0.2s', width:'100%' };
+  };
+  return (
+    <div style={{ maxWidth:520, margin:'0 auto', padding:'0 16px' }}>
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:14 }}>
+        <button onClick={() => current > 0 && onPrev()} style={{ background:'none', border:'none', cursor: current>0?'pointer':'default', color: current>0?'#383838':'#1E1E1E', fontSize:18, lineHeight:1, padding:'0 4px' }}>←</button>
+        <div style={{ flex:1, margin:'0 12px' }}>
+          <div style={{ textAlign:'center', fontSize:13, color:'#282828', fontStyle:'italic', marginBottom:6 }}>{current+1} / {total}</div>
+          <div style={{ height:2, background:'#181818', borderRadius:2, position:'relative', overflow:'hidden' }}>
+            <div style={{ position:'absolute', left:0, top:0, height:'100%', width:`${((current+1)/total)*100}%`, background:'linear-gradient(90deg,#C4854A,#4A9590)', transition:'width 0.4s ease', borderRadius:2 }}/>
+          </div>
+        </div>
+        <button onClick={onToggleAutoSkip} style={{ background: autoSkip?'rgba(74,149,144,0.12)':'transparent', border:`1px solid ${autoSkip?'#4A9590':'#1E1E1E'}`, borderRadius:5, padding:'4px 8px', cursor:'pointer', fontSize:10, color: autoSkip?'#4A9590':'#2A2A2A', letterSpacing:'0.06em', transition:'all 0.2s' }}>AUTO</button>
+      </div>
+      <div style={{ background:'#0F0F0F', border:'1px solid #1A1A1A', borderRadius:12, overflow:'hidden', boxShadow:'0 16px 56px rgba(0,0,0,0.8)', position:'relative' }}>
+        <div style={{ height:2, background:'linear-gradient(90deg,#C4854A,#4A9590)' }}/>
+        <div style={{ padding:'36px 36px 28px', textAlign:'center', position:'relative' }}>
+          <div style={{ position:'absolute', bottom:-10, right:16, fontSize:100, fontFamily:'Playfair Display, serif', fontWeight:900, color:'rgba(255,255,255,0.018)', lineHeight:1, userSelect:'none' }}>{word.en[0].toUpperCase()}</div>
+          <div style={{ fontSize:36, fontFamily:'Playfair Display, serif', fontWeight:700, color:'#DDDAD4', lineHeight:1.2 }}>{word.en}</div>
+          <div style={{ fontSize:11, color:'#252525', marginTop:10, letterSpacing:'0.1em', textTransform:'uppercase' }}>выбери перевод</div>
+        </div>
+        <div style={{ padding:'0 24px 28px', display:'flex', flexDirection:'column', gap:8 }}>
+          {options.map((opt, i) => (
+            <button key={i} onClick={() => !answered && setChosen(opt)} style={optStyle(opt)}
+              onMouseEnter={e => { if (!answered) e.currentTarget.style.borderColor='#2E2E2E'; }}
+              onMouseLeave={e => { if (!answered) e.currentTarget.style.borderColor='#1E1E1E'; }}>
+              <span style={{ color:'#2A2A2A', marginRight:10, fontSize:12, fontStyle:'normal' }}>{i+1}.</span>{opt}
+            </button>
+          ))}
+        </div>
+        {answered && !autoSkip && <div style={{ padding:'0 24px 24px', textAlign:'center' }}><GhostBtn onClick={onNext} primary>Дальше →</GhostBtn></div>}
+        {answered && autoSkip && (
+          <div style={{ height:3, background:'#181818', position:'relative' }}>
+            <div style={{ position:'absolute', left:0, top:0, height:'100%', borderRadius:2, width:`${progress*100}%`, background: isCorrect?'#4A9590':'#C4854A', willChange:'width' }}/>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Films screen ───────────────────────────────────────
+function FilmCard({ film, loading, onClick }) {
+  const [hov, setHov] = useState(false);
+  return (
+    <div onClick={onClick} onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}
+      style={{ background: hov?'#131313':'#0F0F0F', border:`1px solid ${hov?'#222':'#181818'}`,
+        borderRadius:10, overflow:'hidden', cursor: loading?'wait':'pointer',
+        transition:'all 0.18s', boxShadow: hov?'0 8px 32px rgba(0,0,0,0.6)':'0 2px 8px rgba(0,0,0,0.3)' }}>
+      {film.poster_url
+        ? <img src={film.poster_url} alt={film.title} style={{ width:'100%', height:170, objectFit:'cover', display:'block' }}/>
+        : <div style={{ width:'100%', height:170, background:'#0A0A0A', display:'flex', alignItems:'center', justifyContent:'center' }}>
+            <span style={{ fontSize:64, fontFamily:'Playfair Display, serif', fontWeight:900, color:'#1A1A1A' }}>{film.title[0]}</span>
+          </div>
+      }
+      <div style={{ padding:'14px 18px 18px' }}>
+        <div style={{ fontFamily:'Playfair Display, serif', fontSize:17, fontWeight:700, color:'#DDDAD4', marginBottom:6, lineHeight:1.25 }}>
+          {loading ? <><Spinner/> Загрузка...</> : film.title}
+        </div>
+        {film.description && (
+          <div style={{ fontSize:12, color:'#2A2A2A', fontStyle:'italic', lineHeight:1.5 }}>
+            {film.description.length > 90 ? film.description.slice(0,90)+'…' : film.description}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function FilmsScreen({ onSelectFilm }) {
+  const [films, setFilms] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [loadingId, setLoadingId] = useState(null);
+  useEffect(() => {
+    api.listFilms().then(setFilms).catch(e => setError(e.message)).finally(() => setLoading(false));
+  }, []);
+  const handleSelect = async film => {
+    if (loadingId) return;
+    setLoadingId(film.id);
+    try { onSelectFilm(film, await api.getFilmWords(film.id)); }
+    catch (e) { alert('Ошибка загрузки слов: ' + e.message); }
+    finally { setLoadingId(null); }
+  };
+  return (
+    <div style={{ minHeight:'100vh', paddingBottom:60 }}>
+      <header style={{ position:'sticky', top:0, zIndex:20, background:'rgba(8,8,8,0.95)', backdropFilter:'blur(14px)', borderBottom:'1px solid #141414', padding:'14px 28px 12px', display:'flex', alignItems:'center', justifyContent:'space-between' }}>
+        <div>
+          <div style={{ fontFamily:'Playfair Display, serif', fontWeight:900, fontSize:20, color:'#DDDAD4' }}>Text-To-Cards</div>
+          <div style={{ fontSize:11, color:'#242424', fontStyle:'italic', marginTop:3 }}>
+            {!loading && `${films.length} фильм${films.length===1?'':films.length<5?'а':'ов'}`}
+          </div>
+        </div>
+        <a href="/admin" style={{ background:'transparent', color:'#283838', border:'1.5px solid #141414', borderRadius:6, padding:'6px 14px', fontSize:12, textDecoration:'none', transition:'all 0.15s' }}
+          onMouseEnter={e => { e.currentTarget.style.color='#4A9590'; e.currentTarget.style.borderColor='#4A959044'; }}
+          onMouseLeave={e => { e.currentTarget.style.color='#283838'; e.currentTarget.style.borderColor='#141414'; }}>
+          Админ →
+        </a>
+      </header>
+      <main style={{ maxWidth:1280, margin:'0 auto', padding:'40px 24px' }}>
+        {loading && <div style={{ textAlign:'center', marginTop:100, color:'#282828', fontStyle:'italic' }}><Spinner/> &nbsp;Загрузка...</div>}
+        {error && (
+          <div style={{ textAlign:'center', marginTop:100 }}>
+            <div style={{ color:'#C4854A', fontStyle:'italic', marginBottom:12 }}>Ошибка: {error}</div>
+            <div style={{ fontSize:12, color:'#282828' }}>Проверь, что сервер запущен</div>
+          </div>
+        )}
+        {!loading && !error && films.length === 0 && (
+          <div style={{ textAlign:'center', marginTop:100 }}>
+            <div style={{ fontFamily:'Playfair Display, serif', fontSize:28, color:'#1E1E1E', marginBottom:14 }}>Фильмов пока нет</div>
+            <div style={{ color:'#242424', fontStyle:'italic', fontSize:14 }}>Добавь фильмы в <a href="/admin" style={{ color:'#284840', textDecoration:'none' }}>админ-панели</a></div>
+          </div>
+        )}
+        <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(210px, 1fr))', gap:16 }}>
+          {films.map(film => <FilmCard key={film.id} film={film} loading={loadingId===film.id} onClick={() => handleSelect(film)}/>)}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+// ── Cards screen ───────────────────────────────────────
+const PAGE_SIZE = 24;
+const BENTO_PATTERN = ['w','n','n','t','n','n','n','w','n','n','n','t'];
+
+function CardsScreen({ film, words, onBack }) {
+  const [search, setSearch] = useState('');
+  const [mode, setMode] = useState('cards');
+  const [sort, setSort] = useState('original');
+  const [page, setPage] = useState(1);
+  const [quizIdx, setQuizIdx] = useState(0);
+  const [quizWords, setQuizWords] = useState([]);
+  const [autoSkip, setAutoSkip] = useState(false);
+  const [shuffleSeed] = useState(() => Math.random());
+  const gridRef = useRef(), searchRef = useRef();
+
+  const filtered = words.filter(w =>
+    w.en.toLowerCase().includes(search.toLowerCase()) ||
+    w.ru.toLowerCase().includes(search.toLowerCase())
+  );
+  const sorted = useMemo(() => {
+    if (sort === 'original') return [...filtered];
+    return [...filtered].sort((a, b) => {
+      if (sort === 'az') return a.en.localeCompare(b.en);
+      if (sort === 'za') return b.en.localeCompare(a.en);
+      const h = s => s.split('').reduce((acc,c) => acc*31+c.charCodeAt(0), (shuffleSeed*1e6)|0);
+      return h(a.en) - h(b.en);
+    });
+  }, [filtered.map(w=>w.en).join(), sort]);
+
+  const totalPages = Math.ceil(sorted.length / PAGE_SIZE);
+  const pageWords = sorted.slice((page-1)*PAGE_SIZE, page*PAGE_SIZE);
+  useEffect(() => { setPage(1); }, [search, sort]);
+  useEffect(() => { if (gridRef.current) gridRef.current.scrollTop = 0; }, [page]);
+  useEffect(() => {
+    if (mode !== 'cards') return;
+    const h = e => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Escape') { setSearch(''); searchRef.current?.blur(); return; }
+      if (document.activeElement === searchRef.current) return;
+      if (e.key.length === 1) searchRef.current?.focus();
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [mode]);
+
+  const [activeLetter, setActiveLetter] = useState(null);
+  useEffect(() => setActiveLetter(null), [search, sort]);
+  const alphaLetters = [...new Set(sorted.map(w => w.en[0].toUpperCase()))];
+
+  const startQuiz = () => { if (filtered.length < 4) return; setQuizWords([...sorted]); setQuizIdx(0); setMode('quiz'); };
+  const getSizeClass = i => { const p=BENTO_PATTERN[i%BENTO_PATTERN.length]; return p==='w'?'card-wide':p==='t'?'card-tall':'card-norm'; };
+  const scrollCard = id => {
+    const c=gridRef.current, card=document.getElementById(id); if (!c||!card) return;
+    c.scrollTo({ top: Math.max(0, c.scrollTop+(card.getBoundingClientRect().top-c.getBoundingClientRect().top)-16), behavior:'smooth' });
+  };
+  const handleLetterClick = letter => {
+    if (activeLetter === letter) { setActiveLetter(null); return; }
+    const idx = sorted.findIndex(w => w.en[0].toUpperCase() === letter); if (idx===-1) return;
+    const tp = Math.floor(idx/PAGE_SIZE)+1;
+    setActiveLetter(letter);
+    if (tp !== page) { setPage(tp); setTimeout(() => scrollCard('card-'+sorted[idx].en), 80); }
+    else scrollCard('card-'+sorted[idx].en);
+  };
+
+  return (
+    <div style={{ minHeight:'100vh', paddingBottom:60 }}>
+      <header style={{ position:'sticky', top:0, zIndex:20, background:'rgba(8,8,8,0.95)', backdropFilter:'blur(14px)', borderBottom:'1px solid #141414', padding:'14px 28px 12px', display:'flex', alignItems:'center', justifyContent:'center', gap:14, flexWrap:'wrap' }}>
+        <button onClick={onBack} style={{ background:'none', border:'none', cursor:'pointer', color:'#282828', fontSize:18, padding:'0 4px', lineHeight:1 }}>←</button>
+        <div style={{ marginRight:4 }}>
+          <div style={{ fontFamily:'Playfair Display, serif', fontWeight:900, fontSize:18, color:'#DDDAD4', lineHeight:1 }}>{film ? film.title : 'Карточки'}</div>
+          <div style={{ fontSize:11, color:'#242424', fontStyle:'italic', marginTop:3 }}>{sorted.length} слов{filtered.length!==words.length?` из ${words.length}`:''}</div>
+        </div>
+        <div style={{ position:'relative', flex:'1 1 160px', maxWidth:240 }}>
+          <span style={{ position:'absolute', left:11, top:'50%', transform:'translateY(-50%)', color:'#282828', fontSize:15 }}>⌕</span>
+          <input ref={searchRef} value={search} onChange={e=>setSearch(e.target.value)} placeholder="поиск..."
+            style={{ width:'100%', background:'#0A0A0A', border:'1.5px solid #181818', borderRadius:6, padding:'8px 30px 8px 32px', fontSize:14, color:'#DDDAD4', outline:'none' }}
+            onFocus={e=>e.target.style.borderColor='#2C2C2C'} onBlur={e=>e.target.style.borderColor='#181818'}/>
+          {search && <button onClick={()=>setSearch('')} style={{ position:'absolute', right:9, top:'50%', transform:'translateY(-50%)', background:'none', border:'none', cursor:'pointer', color:'#282828', fontSize:18, lineHeight:1 }}>×</button>}
+        </div>
+        <div style={{ display:'flex', gap:6 }}>
+          <button onClick={()=>setMode('cards')} style={{ background:mode==='cards'?'#181818':'transparent', color:mode==='cards'?'#C4C0B8':'#383838', border:`1.5px solid ${mode==='cards'?'#2C2C2C':'#181818'}`, borderRadius:6, padding:'8px 16px', fontSize:13, cursor:'pointer', transition:'all 0.15s' }}>Карточки</button>
+          <button onClick={startQuiz} style={{ background:mode==='quiz'?'#1C1208':'transparent', color:mode==='quiz'?'#C4854A':'#4A3820', border:`1.5px solid ${mode==='quiz'?'#C4854A44':'#181818'}`, borderRadius:6, padding:'8px 16px', fontSize:13, cursor:'pointer', transition:'all 0.15s' }}>Тест</button>
+        </div>
+      </header>
+
+      <main style={{ maxWidth:1280, margin:'0 auto', padding:'28px 20px' }}>
+        {mode === 'cards' && (
+          <>
+            {sorted.length === 0
+              ? <div style={{ textAlign:'center', color:'#242424', fontStyle:'italic', marginTop:80, fontSize:18 }}>Ничего не найдено</div>
+              : <>
+                  <div style={{ marginBottom:20, borderBottom:'1px solid #141414', paddingBottom:16 }}>
+                    {!search && <div style={{ display:'flex', flexWrap:'wrap', gap:4, justifyContent:'center' }}>
+                      {alphaLetters.map(letter => {
+                        const isActive = letter===activeLetter;
+                        return (
+                          <button key={letter} onClick={()=>handleLetterClick(letter)} style={{ background:isActive?'#1E1E1E':'transparent', color:isActive?'#C4854A':'#303030', border:`1px solid ${isActive?'#C4854A55':'#1A1A1A'}`, borderRadius:4, width:28, height:28, fontSize:12, fontFamily:'Playfair Display, serif', fontWeight:700, cursor:'pointer', transition:'all 0.15s', display:'flex', alignItems:'center', justifyContent:'center' }}
+                            onMouseEnter={e=>{ if(!isActive){ e.currentTarget.style.color='#C4854A'; e.currentTarget.style.borderColor='#C4854A44'; } }}
+                            onMouseLeave={e=>{ if(!isActive){ e.currentTarget.style.color='#303030'; e.currentTarget.style.borderColor='#1A1A1A'; } }}
+                          >{letter}</button>
+                        );
+                      })}
+                    </div>}
+                  </div>
+                  <div ref={gridRef} style={{ maxHeight:'calc(100vh - 230px)', overflowY:'auto', overflowX:'hidden', paddingRight:4, paddingBottom:24 }}>
+                    <div className="bento-grid">
+                      {pageWords.map((w,i) => <FlashCard key={w.en} word={w} idx={(page-1)*PAGE_SIZE+i} sizeClass={getSizeClass(i)} cardId={'card-'+w.en} dimmed={activeLetter!==null&&w.en[0].toUpperCase()!==activeLetter}/>)}
+                    </div>
+                    {totalPages > 1 && (() => {
+                      const pns=[]; for (let p=1;p<=totalPages;p++) { if(p===1||p===totalPages||(p>=page-2&&p<=page+2)) pns.push(p); else if(pns[pns.length-1]!=='…') pns.push('…'); }
+                      return (
+                        <div style={{ display:'flex', justifyContent:'center', alignItems:'center', gap:6, marginTop:40, flexWrap:'wrap' }}>
+                          <GhostBtn onClick={()=>setPage(p=>Math.max(1,p-1))} disabled={page===1}>←</GhostBtn>
+                          {pns.map((p,i) => p==='…'
+                            ? <span key={'e'+i} style={{ color:'#282828', fontSize:13, padding:'0 2px' }}>…</span>
+                            : <button key={p} onClick={()=>setPage(p)} style={{ width:34, height:34, borderRadius:5, background:p===page?'#181818':'transparent', color:p===page?'#888888':'#282828', border:`1.5px solid ${p===page?'#2C2C2C':'#141414'}`, fontSize:13, cursor:'pointer', transition:'all 0.15s' }}>{p}</button>
+                          )}
+                          <GhostBtn onClick={()=>setPage(p=>Math.min(totalPages,p+1))} disabled={page===totalPages}>→</GhostBtn>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </>
+            }
+          </>
+        )}
+        {mode === 'quiz' && quizWords.length > 0 && (
+          <div style={{ marginTop:16 }}>
+            {quizIdx < quizWords.length
+              ? <QuizCard word={quizWords[quizIdx]} allWords={words} current={quizIdx} total={quizWords.length} onNext={()=>setQuizIdx(i=>i+1)} onPrev={()=>setQuizIdx(i=>Math.max(0,i-1))} autoSkip={autoSkip} onToggleAutoSkip={()=>setAutoSkip(v=>!v)}/>
+              : <div style={{ textAlign:'center', marginTop:60 }}>
+                  <div style={{ fontFamily:'Playfair Display, serif', fontSize:32, color:'#DDDAD4', marginBottom:14 }}>Готово!</div>
+                  <div style={{ color:'#282828', fontStyle:'italic', marginBottom:28 }}>Ты прошёл все {quizWords.length} слов</div>
+                  <div style={{ display:'flex', gap:12, justifyContent:'center' }}>
+                    <GhostBtn onClick={startQuiz} primary>Ещё раз</GhostBtn>
+                    <GhostBtn onClick={()=>setMode('cards')}>К карточкам</GhostBtn>
+                  </div>
+                </div>
+            }
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+// ── App ────────────────────────────────────────────────
+function App() {
+  const [screen, setScreen] = useState('films'); // 'films' | 'cards'
+  const [selectedFilm, setSelectedFilm] = useState(null);
+  const [filmWords, setFilmWords] = useState([]);
+
+  const gotoCards = (film, words) => {
+    setSelectedFilm(film);
+    setFilmWords(words.map(w => ({ en: w.word, ru: w.translation || '' })));
+    setScreen('cards');
+  };
+
+  if (screen === 'cards') return <CardsScreen film={selectedFilm} words={filmWords} onBack={() => setScreen('films')}/>;
+  return <FilmsScreen onSelectFilm={gotoCards}/>;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
